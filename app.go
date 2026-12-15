@@ -35,7 +35,8 @@ type App struct {
 	cfg      Config
 	startErr string
 
-	win *mygo.Window
+	win  *mygo.Window
+	ctrl *controlServer
 
 	// 设置表单，绑定到控件；只在主线程上读写。
 	draftPort      string
@@ -216,11 +217,55 @@ func (a *App) UpdateSettings(port int, shareDir string, autoStart bool) (Status,
 	return a.statusLocked(), nil
 }
 
-// shutdown 在应用退出时停止服务。
+// shutdown 在应用退出时停止服务并关闭 MCP 控制接口。
 func (a *App) shutdown() {
+	a.stopControl()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_ = a.srv.Stop()
+}
+
+// updateSettingsPartial 只修改传入的字段，其余沿用当前设置。
+// 供 MCP 工具和本地控制接口使用。
+func (a *App) updateSettingsPartial(port *int, shareDir *string, autoStart *bool) (Status, error) {
+	st := a.GetStatus()
+	p, d, s := st.Port, st.ShareDir, st.AutoStart
+	if port != nil {
+		p = *port
+	}
+	if shareDir != nil {
+		d = *shareDir
+	}
+	if autoStart != nil {
+		s = *autoStart
+	}
+	return a.UpdateSettings(p, d, s)
+}
+
+// setWindow 记录主窗口（由主线程在创建窗口后调用）。
+func (a *App) setWindow(win *mygo.Window) {
+	a.mu.Lock()
+	a.win = win
+	a.mu.Unlock()
+}
+
+func (a *App) window() *mygo.Window {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.win
+}
+
+// notifyUI 让外部改动（MCP / 控制接口）立即反映到原生窗口和设置表单。
+func (a *App) notifyUI(syncDraft bool) {
+	win := a.window()
+	if win == nil {
+		return
+	}
+	win.Update(func() {
+		if syncDraft {
+			a.syncDraft(a.GetStatus())
+		}
+	})
 }
 
 func (a *App) shareDir() string {
@@ -250,7 +295,7 @@ func (a *App) syncDraft(st Status) {
 
 // openDirPicker 打开系统目录选择框；对话框会阻塞，所以放在 goroutine 中。
 func (a *App) openDirPicker() {
-	win, current := a.win, a.shareDir()
+	win, current := a.window(), a.shareDir()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:            win,
@@ -560,6 +605,9 @@ func (a *App) urlsCard(c *ui.Context, pal palette, st Status) {
 			ui.Text(c, "提示").FontSize(11).Bold().TextColor(pal.faint)
 			ui.Text(c, "• 首次开启时 Windows 可能弹出防火墙提示，请选择「允许访问」。").FontSize(11.5).TextColor(pal.muted).Wrap()
 			ui.Text(c, "• 服务对局域网内所有人可见，请仅在可信网络中使用。").FontSize(11.5).TextColor(pal.muted).Wrap()
+			if a.mcpEndpointURL() != "" {
+				ui.Text(c, "• Agent 控制（MCP）已就绪：用 `LocalSever mcp` 接入，仅限本机。").FontSize(11.5).TextColor(pal.muted).Wrap()
+			}
 		})
 	})
 }

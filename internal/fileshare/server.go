@@ -252,56 +252,12 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	full, rel, err := s.resolve(r.URL.Query().Get("dir"))
+	res, err := s.List(r.URL.Query().Get("dir"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeAPIError(w, err)
 		return
 	}
-
-	info, err := os.Stat(full)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "目录不存在")
-		return
-	}
-	if !info.IsDir() {
-		writeError(w, http.StatusBadRequest, "目标不是目录")
-		return
-	}
-
-	dirents, err := os.ReadDir(full)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "无法读取目录")
-		return
-	}
-
-	entries := make([]Entry, 0, len(dirents))
-	for _, de := range dirents {
-		fi, err := de.Info()
-		if err != nil {
-			continue
-		}
-		entries = append(entries, Entry{
-			Name:    de.Name(),
-			IsDir:   de.IsDir(),
-			Size:    fi.Size(),
-			ModTime: fi.ModTime().UnixMilli(),
-		})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
-		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
-	})
-
-	parent := ""
-	if rel != "." {
-		if p := path.Dir(rel); p != "." {
-			parent = p
-		}
-	}
-
-	writeJSON(w, http.StatusOK, ListResponse{Dir: rel, Parent: parent, Entries: entries})
+	writeJSON(w, http.StatusOK, res)
 }
 
 // handleUpload 接收原始请求体作为文件内容，文件名与目标目录通过查询参数传入：
@@ -403,33 +359,12 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name, err := cleanFileName(req.Name)
+	p, existed, err := s.Mkdir(req.Dir, req.Name)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeAPIError(w, err)
 		return
 	}
-
-	dirFull, dirRel, err := s.resolve(req.Dir)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if info, err := os.Stat(dirFull); err != nil || !info.IsDir() {
-		writeError(w, http.StatusNotFound, "目标目录不存在")
-		return
-	}
-
-	target := filepath.Join(dirFull, name)
-	if err := os.Mkdir(target, 0o755); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			writeJSON(w, http.StatusOK, map[string]any{"path": path.Join(dirRel, name), "existed": true})
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "创建文件夹失败")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{"path": path.Join(dirRel, name), "existed": false})
+	writeJSON(w, http.StatusOK, map[string]any{"path": p, "existed": existed})
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -446,61 +381,17 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	full, rel, err := s.resolve(req.Path)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := s.Delete(req.Path); err != nil {
+		writeAPIError(w, err)
 		return
 	}
-	if rel == "." {
-		writeError(w, http.StatusBadRequest, "不能删除共享根目录")
-		return
-	}
-
-	info, err := os.Lstat(full)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "文件不存在")
-		return
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		err = os.Remove(full)
-	} else {
-		err = os.RemoveAll(full)
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "删除失败")
-		return
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // resolve 把客户端传入的相对路径转换成共享目录内的绝对路径。
 // 返回的第二个值是规范化后的相对路径（根目录为 "."）。
 func (s *Server) resolve(rel string) (string, string, error) {
-	root := s.Root()
-	if root == "" {
-		return "", "", errors.New("共享目录未设置")
-	}
-
-	clean := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
-	clean = strings.TrimPrefix(clean, "/")
-	clean = path.Clean("/" + clean)
-	clean = strings.TrimPrefix(clean, "/")
-	if clean == "" {
-		clean = "."
-	}
-	// Windows 下冒号可指向盘符或备用数据流，直接拒绝。
-	if strings.Contains(clean, ":") || strings.ContainsRune(clean, 0) {
-		return "", "", errInvalidPath
-	}
-
-	full := filepath.Join(root, filepath.FromSlash(clean))
-	back, err := filepath.Rel(root, full)
-	if err != nil || back == ".." || strings.HasPrefix(back, ".."+string(os.PathSeparator)) {
-		return "", "", errInvalidPath
-	}
-	return full, clean, nil
+	return resolveIn(s.Root(), rel)
 }
 
 // cleanFileName 校验客户端提供的文件名/文件夹名。

@@ -19,17 +19,69 @@
 - 深色 / 浅色主题切换并记住选择（跟随系统也可在 `config.json` 中设置 `system`）
 - 设置持久化到 `%AppData%\LocalSever\config.json`（沿用原 Wails 版路径）
 - 退出应用时自动停止服务
+- 内置 **MCP（Model Context Protocol）** 控制接口：AI agent 可以启停共享、改设置、浏览/管理共享目录
+  （见下文「MCP（Agent 控制）」）
 
 ## 目录结构
 
 ```
-main.go                          # 入口：MyGo 窗口与生命周期
+main.go                          # 入口：MyGo 窗口、生命周期与 `mcp` 子命令
 app.go                           # 原生 UI 面板（ui.View）与服务控制逻辑
 config.go                        # 配置文件读写
+control_server.go                # 回环控制接口（REST + Streamable HTTP MCP）
+mcp_tools.go                     # MCP 工具定义（运行中 App / stdio 桥接共用）
+mcp_runtime.go                   # 运行时文件与本地控制客户端
+mcp_cmd.go                       # `LocalSever mcp` stdio 服务器
 internal/fileshare/server.go     # 文件共享 HTTP 服务与接口
+internal/fileshare/ops.go        # 目录列表/新建/删除（HTTP 与 MCP 共用）
 internal/fileshare/web/index.html# 客户端网页（内嵌进二进制）
 mygo.json                        # MyGo 原生应用配置（无前端/webview）
 ```
+
+## MCP（Agent 控制）
+
+桌面应用启动后会在 `127.0.0.1` 的随机端口上开启一个**仅限本机**的控制接口，使用每次启动随机生成的令牌鉴权。
+运行时信息写入 `%AppData%\LocalSever\mcp.json`（`controlUrl`、`url`、`token`、`pid`），退出时自动删除。
+AI agent 可以通过 MCP 工具直接控制正在运行的 LocalSever，改动会实时反映到桌面界面。
+
+### 接入方式一：stdio（推荐）
+
+在 MCP 客户端里把 `LocalSever mcp` 配成一个 stdio 服务器（需要先启动桌面应用）：
+
+```json
+{
+  "mcpServers": {
+    "localsever": {
+      "command": "C:\\Program Files\\LocalSever\\LocalSever.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Linux / macOS 同理，把 `command` 换成 `localsever` 或 `LocalSever.app/Contents/MacOS/LocalSever` 的路径。
+`LocalSever.exe mcp` 本身不打开窗口，只是把工具调用转发给桌面应用；应用没运行时工具会返回明确提示。
+
+### 接入方式二：Streamable HTTP
+
+MCP 客户端支持 HTTP 传输时，读取 `%AppData%\LocalSever\mcp.json` 里的 `url`（形如 `http://127.0.0.1:端口/mcp`）和 `token`，
+请求头带上 `Authorization: Bearer <token>` 即可直接连接。
+
+### 可用工具
+
+| 工具 | 作用 |
+|---|---|
+| `get_status` | 查看运行状态、端口、共享目录、局域网地址、错误信息 |
+| `start_server` / `stop_server` | 启动 / 停止文件共享服务 |
+| `update_settings` | 修改端口、共享目录、启动时自动共享（可选字段；运行中自动重启） |
+| `share_folder` | 一步：设置共享目录（可选端口）并启动共享 |
+| `list_files` | 列出共享目录 / 子目录内容 |
+| `create_folder` | 在共享目录中新建文件夹 |
+| `delete_path` | 删除共享目录中的文件或文件夹（相对路径，不能删根目录） |
+| `open_share_folder` | 在系统文件管理器中打开共享目录 |
+
+安全说明：控制接口只绑定回环地址，令牌仅保存在本机用户配置目录；局域网内其它设备无法访问控制接口
+（但它们仍可像以前一样访问不带密码的文件共享网页）。
 
 ## 开发
 
