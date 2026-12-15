@@ -95,7 +95,7 @@ go test ./...
 CGO_ENABLED=0 go test ./...
 ```
 
-`go tool mygo build` 会生成 `LocalSever.exe` 和安装程序 `localsever-setup-0.1.0-amd64.exe`，
+`go tool mygo build` 会生成 `LocalSever.exe` 和安装程序 `localsever-setup-0.2.0-amd64.exe`，
 并把 `resources/` 下的图标等资源一起复制到输出目录。
 
 跨平台打包（MyGo 不需要 cgo，可在 Windows 上直接交叉编译）：

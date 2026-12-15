@@ -12,7 +12,7 @@ import (
 
 const (
 	mcpServerName    = "localsever"
-	mcpServerVersion = "0.1.0"
+	mcpServerVersion = "0.2.0"
 )
 
 // localOps 是 MCP 工具与本地控制接口共用的操作集合。
